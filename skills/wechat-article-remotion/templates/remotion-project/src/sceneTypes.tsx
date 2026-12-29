@@ -1,906 +1,764 @@
-import type {CSSProperties, ReactNode} from "react";
-import {AbsoluteFill, Img, staticFile, useCurrentFrame, useVideoConfig} from "remotion";
-import {colors, fonts, layout} from "./theme";
-import {clamp, frameFromSeconds, progress} from "./shared";
+import type {CSSProperties} from "react";
+import {Easing, Img, interpolate, staticFile, useCurrentFrame, useVideoConfig} from "remotion";
+import {fonts, palettes, type Palette} from "./theme";
+import {enterStyle, frameFromSeconds, progress, toParts} from "./shared";
+import type {ArticleScene, Caption, Chapter, RichPart, ThemeName} from "./types";
 
-// === 数据模型 ============================================
+export type {ArticleScene, ArticleVideoProps, Caption} from "./types";
 
-export type Tone = "accent" | "white" | "muted";
-
-export type RichTextPart = {
-  text: string;
-  tone?: Tone;
-};
-
-export type Chapter = {
-  label: string;
-  start: number;
-};
-
-export type Caption = {
-  start: number;
-  end: number;
-  parts: RichTextPart[];
-};
-
-export type SfxCue = {
-  id: string;
-  start: number;
-  duration: number;
-  file: string;
-  volume: number;
-};
-
-// === 基础 5 场景（与 talking-head-remotion 对齐） ===========
-
-type CoverScene = {
-  kind: "cover";
-  start: number;
-  eyebrow: string;
-  titleLines: RichTextPart[][];
-  subtitle: string;
-};
-
-type ListScene = {
-  kind: "list";
-  start: number;
-  eyebrow: string;
-  heading: string;
-  items: Array<{
-    index: string;
-    label: string;
-    value: string;
-    tone?: Tone;
-    /** 进场时刻（场景内相对秒数），来自口播说到该行内容的字幕起点 */
-    appearAt?: number;
-  }>;
-};
-
-type StatScene = {
-  kind: "stat";
-  start: number;
-  eyebrow: string;
-  number: string;
-  unit: string;
-  title: RichTextPart[];
-  metrics: Array<{
-    label: string;
-    value: string;
-    tone?: Tone;
-    /** 进场时刻（场景内相对秒数），来自口播说到该指标的字幕起点 */
-    appearAt?: number;
-  }>;
-};
-
-type CompareScene = {
-  kind: "compare";
-  start: number;
-  eyebrow: string;
-  heading: string;
-  choices: Array<{
-    code: string;
-    title: string;
-    subtitle: string;
-    tone?: Tone;
-    /** 进场时刻（场景内相对秒数），来自口播说到该选项的字幕起点 */
-    appearAt?: number;
-  }>;
-};
-
-type OutroScene = {
-  kind: "outro";
-  start: number;
-  eyebrow: string;
-  title: string;
-  subtitle: string;
-};
-
-// === 新增：article-image 场景 =============================
-
-type ArticleImageScene = {
-  kind: "article-image";
-  start: number;
-  eyebrow: string;
-  /** 公众号原文图，相对 staticFile() 路径 */
-  imageSrc: string;
-  /** 图片宽/高，由 PIL 预读，用于决定 max-width 还是 max-height 优先 */
-  imageAspect: number;
-  title: RichTextPart[];
-  /** 解读短句（≤ 14 字） */
-  caption?: string;
-  /** 图源标注，例如 "图源：公众号 / 性能对比章节" */
-  source?: string;
-  appearAt?: number;
-  titleAppearAt?: number;
-  captionAppearAt?: number;
-};
-
-export type ArticleScene =
-  | CoverScene
-  | ListScene
-  | StatScene
-  | CompareScene
-  | OutroScene
-  | ArticleImageScene;
-
-// === Props ================================================
-
-export type ArticleVideoProps = {
-  title: string;
-  fps: number;
-  durationSeconds: number;
-  voiceAudio?: string;
-  chapters: Chapter[];
-  scenes: ArticleScene[];
-  captions: Caption[];
-  sfxCues?: SfxCue[];
-};
-
-// === 工具函数 ============================================
-
-const enterStyle = (
-  frame: number,
-  fps: number,
-  delaySeconds: number,
-  durationSeconds: number,
-  y: number,
-): CSSProperties => {
-  const p = progress(frame, delaySeconds * fps, durationSeconds * fps);
-  return {
-    opacity: p,
-    transform: `translateY(${(1 - p) * y}px)`,
-  };
-};
-
-const toneColor = (tone?: Tone) => {
-  if (tone === "accent") return colors.accent;
-  if (tone === "white") return colors.ink;
-  if (tone === "muted") return colors.muted;
-  return colors.ink;
-};
-
-const RichText = ({
-  parts,
-  strong = false,
-  preserveLineBreaks = false,
-  defaultColor = colors.ink,
-}: {
-  parts: RichTextPart[];
-  strong?: boolean;
-  preserveLineBreaks?: boolean;
-  defaultColor?: string;
-}) => (
+const RichText = ({parts, color, accent}: {parts: RichPart[]; color: string; accent: string}) => (
   <>
-    {parts.map((part, index) => (
+    {parts.map((pt, i) => (
       <span
-        key={`${part.text}-${index}`}
+        key={i}
         style={{
-          color: part.tone ? toneColor(part.tone) : defaultColor,
-          fontWeight: part.tone || strong ? 700 : undefined,
-          whiteSpace: preserveLineBreaks ? "pre-line" : undefined,
+          color: pt.tone === "accent" ? accent : color,
+          fontWeight: pt.tone === "accent" ? 700 : pt.weight,
         }}
       >
-        {part.text}
+        {pt.text}
       </span>
     ))}
   </>
 );
 
-const Eyebrow = ({children, style}: {children: ReactNode; style?: CSSProperties}) => (
-  <div style={{...eyebrowStyle, ...style}}>
-    <span style={eyebrowRuleStyle} />
-    <span>{children}</span>
-  </div>
-);
-
-const scaleXStyle = (
-  frame: number,
-  fps: number,
-  delaySeconds: number,
-  durationSeconds: number,
-): CSSProperties => ({
-  transform: `scaleX(${progress(frame, delaySeconds * fps, durationSeconds * fps)})`,
-  transformOrigin: "left center",
-});
-
-const scaleYStyle = (
-  frame: number,
-  fps: number,
-  delaySeconds: number,
-  durationSeconds: number,
-): CSSProperties => ({
-  transform: `scaleY(${progress(frame, delaySeconds * fps, durationSeconds * fps)})`,
-  transformOrigin: "center center",
-});
-
-// === Cover 场景 =========================================
-
-const CoverSceneView = ({scene}: {scene: CoverScene}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  return (
-    <div style={{...sceneContentStyle, justifyContent: "center"}}>
-      <Eyebrow style={enterStyle(frame, fps, 0.14, 0.42, 18)}>{scene.eyebrow}</Eyebrow>
-      <h1 style={{...coverTitleStyle, ...enterStyle(frame, fps, 0.25, 0.56, 42)}}>
-        {scene.titleLines.map((line, index) => (
-          <span key={index} style={{display: "block"}}>
-            <RichText parts={line} strong />
-          </span>
-        ))}
-      </h1>
-      <div style={{...subtitleStyle, ...enterStyle(frame, fps, 0.52, 0.44, 24)}}>
-        {scene.subtitle}
-      </div>
-    </div>
-  );
-};
-
-// === List 场景 ==========================================
-
-const ListSceneView = ({scene}: {scene: ListScene}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  return (
-    <div style={{...sceneContentStyle, ...splitLayoutStyle}}>
-      <div style={sectionTitleRailStyle}>
-        <span style={{...smallRuleStyle, ...scaleXStyle(frame, fps, 0.1, 0.28)}} />
-        <div style={{...sectionLabelStyle, ...enterStyle(frame, fps, 0.16, 0.34, 16)}}>
-          {scene.eyebrow}
-        </div>
-        <div style={{...sectionHeadingStyle, ...enterStyle(frame, fps, 0.24, 0.44, 28)}}>
-          {scene.heading}
-        </div>
-      </div>
-      <div style={rowsStyle}>
-        {scene.items.map((item, index) => (
-          <div
-            key={item.index}
-            style={{
-              ...rowStyle,
-              ...enterStyle(frame, fps, item.appearAt ?? 0.28 + index * 0.1, 0.38, 24),
-            }}
-          >
-            <span style={rowIndexStyle}>{item.index}</span>
-            <span style={rowLabelStyle}>{item.label}</span>
-            <span style={{...rowValueStyle, color: toneColor(item.tone)}}>{item.value}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-
-// === Stat 场景 ==========================================
-
-const StatSceneView = ({scene}: {scene: StatScene}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  return (
-    <div style={{...sceneContentStyle, ...statLayoutStyle}}>
-      <div style={bigStatStyle}>
-        <div style={{...sectionLabelStyle, ...enterStyle(frame, fps, 0.08, 0.34, 0)}}>
-          {scene.eyebrow}
-        </div>
-        <div style={{...statNumberWrapStyle, ...enterStyle(frame, fps, 0.16, 0.48, 34)}}>
-          <span style={statNumberStyle}>{scene.number}</span>
-          <span style={statUnitStyle}>{scene.unit}</span>
-        </div>
-        <span style={{...statRuleStyle, ...scaleXStyle(frame, fps, 0.48, 0.32)}} />
-      </div>
-      <div style={{...statDetailStyle, ...enterStyle(frame, fps, 0.28, 0.48, 0)}}>
-        <div style={detailTitleStyle}>
-          <RichText parts={scene.title} strong preserveLineBreaks />
-        </div>
-        <div style={miniStatsStyle}>
-          {scene.metrics.map((metric, index) => (
-            <div
-              key={metric.label}
-              style={{
-                ...miniRowStyle,
-                ...enterStyle(
-                  frame,
-                  fps,
-                  metric.appearAt ?? 0.52 + index * 0.08,
-                  0.28,
-                  18,
-                ),
-              }}
-            >
-              <span>{metric.label}</span>
-              <span style={{color: toneColor(metric.tone), fontFamily: fonts.mono}}>
-                {metric.value}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-};
-
-// === Compare 场景 =======================================
-
-const CompareSceneView = ({scene}: {scene: CompareScene}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  return (
-    <div style={{...sceneContentStyle, justifyContent: "flex-start"}}>
-      <span style={{...smallRuleStyle, ...scaleXStyle(frame, fps, 0.1, 0.28)}} />
-      <div style={{...sectionLabelStyle, ...enterStyle(frame, fps, 0.16, 0.34, 16)}}>
-        {scene.eyebrow}
-      </div>
-      <div
-        style={{
-          ...sectionHeadingStyle,
-          fontSize: 88,
-          ...enterStyle(frame, fps, 0.24, 0.44, 28),
-        }}
-      >
-        {scene.heading}
-      </div>
-      <div style={compareGridStyle}>
-        {scene.choices.map((choice, index) => (
-          <div
-            key={choice.code}
-            style={{
-              ...choiceStyle(index),
-              ...enterStyle(
-                frame,
-                fps,
-                choice.appearAt ?? 0.38 + index * 0.12,
-                0.44,
-                28,
-              ),
-            }}
-          >
-            <span style={{...choiceCodeStyle, color: toneColor(choice.tone)}}>
-              {choice.code}
-            </span>
-            <div style={choiceTitleStyle}>{choice.title}</div>
-            <div style={choiceSubtitleStyle}>{choice.subtitle}</div>
-          </div>
-        ))}
-        <div style={{...dividerStyle, ...scaleYStyle(frame, fps, 0.34, 0.36)}} />
-      </div>
-    </div>
-  );
-};
-
-// === Outro 场景 =========================================
-
-const OutroSceneView = ({scene}: {scene: OutroScene}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
+const Eyebrow = ({
+  text,
+  palette,
+  appearAt,
+  frame,
+  fps,
+  centered = false,
+}: {
+  text?: string;
+  palette: Palette;
+  appearAt: number;
+  frame: number;
+  fps: number;
+  centered?: boolean;
+}) => {
+  if (!text) return null;
   return (
     <div
       style={{
-        ...sceneContentStyle,
-        alignItems: "center",
-        justifyContent: "center",
-        textAlign: "center",
+        ...enterStyle(frame, fps, appearAt, 0.4, 12),
+        display: "inline-flex",
+        alignSelf: centered ? "center" : "flex-start",
+        padding: "7px 18px",
+        borderRadius: 999,
+        backgroundColor: palette.accentSoft,
+        color: palette.accent,
+        fontSize: 23,
+        fontWeight: 700,
+        letterSpacing: 0.8,
+        marginBottom: 18,
       }}
     >
-      <span style={{...outroRuleStyle, ...scaleXStyle(frame, fps, 0.08, 0.3)}} />
-      <div style={{...sectionLabelStyle, ...enterStyle(frame, fps, 0.16, 0.34, 16)}}>
-        {scene.eyebrow}
-      </div>
-      <div style={{...outroTitleStyle, ...enterStyle(frame, fps, 0.24, 0.5, 34)}}>
-        {scene.title}
-      </div>
-      <div style={{...outroSubtitleStyle, ...enterStyle(frame, fps, 0.48, 0.4, 22)}}>
-        {scene.subtitle}
-      </div>
+      {text}
     </div>
   );
 };
 
-// === article-image 场景（核心新增） ======================
-
-const ArticleImageSceneView = ({scene}: {scene: ArticleImageScene}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-
-  // 铁律：object-fit: contain，永不 cover
-  // 宽高比决定 max-width 还是 max-height 优先
-  // 注意：maxHeight 用 calc(100% - X) 而不是 78vh，避免在紧凑布局里溢出 frame
-  // 标题(~80) + caption(~50) + eyebrow(~50) + 间距(36) ≈ 216，需要从高度里让出
-  const isWideImage = scene.imageAspect >= 1.78;
-  const imageSizeStyle: CSSProperties = isWideImage
-    ? {maxWidth: "88%", maxHeight: "calc(100% - 16px)", width: "auto", height: "auto"}
-    : {maxHeight: "calc(100% - 16px)", maxWidth: "88%", width: "auto", height: "auto"};
-
-  // 持续动效：图源标签 6s 呼吸一次
-  const sourceGlow = 0.6 + Math.sin((frame / fps) * (Math.PI / 3)) * 0.4;
-
-  return (
-    <div style={{...sceneContentStyle, ...articleImageLayoutStyle}}>
-      <div style={articleImageHeaderStyle}>
-        <Eyebrow style={enterStyle(frame, fps, scene.appearAt ?? 0.08, 0.34, 12)}>
-          {scene.eyebrow}
-        </Eyebrow>
-        <h2
-          style={{
-            ...articleImageTitleStyle,
-            ...enterStyle(frame, fps, scene.titleAppearAt ?? 0.24, 0.5, 24),
-          }}
-        >
-          <RichText parts={scene.title} strong />
-        </h2>
-      </div>
-
-      <div
-        style={{
-          ...articleImageFrameStyle,
-          ...enterStyle(frame, fps, scene.appearAt ?? 0.16, 0.6, 16),
-        }}
-      >
-        <Img
-          src={staticFile(scene.imageSrc)}
-          style={{...articleImageImgStyle, ...imageSizeStyle}}
-        />
-        {scene.source ? (
-          <div style={{...imageSourceBadgeStyle, opacity: sourceGlow}}>
-            {scene.source}
-          </div>
-        ) : null}
-      </div>
-
-      {scene.caption ? (
-        <div
-          style={{
-            ...articleImageCaptionStyle,
-            ...enterStyle(frame, fps, scene.captionAppearAt ?? 0.5, 0.4, 14),
-          }}
-        >
-          {scene.caption}
-        </div>
-      ) : null}
-    </div>
-  );
-};
-
-// === SceneRouter ========================================
-
-export const SceneRenderer = ({
-  scene,
-  durationInFrames,
-  isLast,
+// 长图纵向扫读：宽度铺满容器（完整等比渲染，不裁切任何左右内容），随时间平滑下移
+const ScrollImage = ({
+  src,
+  boxW,
+  boxH,
+  aspect,
+  durationFrames,
 }: {
-  scene: ArticleScene;
-  durationInFrames: number;
-  isLast: boolean;
+  src: string;
+  boxW: number;
+  boxH: number;
+  aspect: number;
+  durationFrames: number;
 }) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
-  const enter = progress(frame, 0, 0.42 * fps);
-  const exit = isLast ? 0 : progress(frame, durationInFrames - 0.42 * fps, 0.42 * fps);
-  const opacity = clamp(enter - exit, 0, 1);
-
+  const renderedH = boxW / Math.max(0.1, aspect);
+  const maxShift = Math.max(0, renderedH - boxH);
+  const fromF = Math.min(Math.round(0.9 * fps), durationFrames * 0.2);
+  const toF = Math.max(fromF + 1, durationFrames - Math.round(0.9 * fps));
+  const shift = interpolate(frame, [fromF, toF], [0, -maxShift], {
+    extrapolateLeft: "clamp",
+    extrapolateRight: "clamp",
+    easing: Easing.inOut(Easing.sin),
+  });
   return (
-    <AbsoluteFill style={{...sceneShellStyle, opacity}}>
-      {scene.kind === "cover" ? <CoverSceneView scene={scene} /> : null}
-      {scene.kind === "list" ? <ListSceneView scene={scene} /> : null}
-      {scene.kind === "stat" ? <StatSceneView scene={scene} /> : null}
-      {scene.kind === "compare" ? <CompareSceneView scene={scene} /> : null}
-      {scene.kind === "outro" ? <OutroSceneView scene={scene} /> : null}
-      {scene.kind === "article-image" ? <ArticleImageSceneView scene={scene} /> : null}
-    </AbsoluteFill>
-  );
-};
-
-// === Caption / TopBar（暴露给 ArticleVideo 使用） =======
-
-export const CaptionPill = ({caption}: {caption: Caption}) => {
-  const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  const start = frameFromSeconds(caption.start, fps);
-  const end = frameFromSeconds(caption.end, fps);
-
-  if (frame < start - 1 || frame > end) {
-    return null;
-  }
-
-  const enter = progress(frame, start, 0.16 * fps);
-  const exit = progress(frame, Math.max(start, end - 0.12 * fps), 0.12 * fps);
-  const visible = clamp(enter - exit, 0, 1);
-
-  return (
-    <div
-      style={{
-        ...captionStyle,
-        opacity: visible,
-        transform: `translate(-50%, ${(1 - visible) * 18}px) scale(${0.98 + visible * 0.02})`,
-      }}
-    >
-      <RichText parts={caption.parts} defaultColor={colors.ink} />
+    <div style={{position: "absolute", inset: 14, overflow: "hidden"}}>
+      <Img
+        src={staticFile(src)}
+        style={{width: "100%", height: "auto", display: "block", objectFit: "contain", transform: `translateY(${shift}px)`}}
+      />
     </div>
   );
 };
 
-export const CaptionLayer = ({captions}: {captions: Caption[]}) => {
+const ImageBox = ({
+  scene,
+  palette,
+  mode,
+  boxW,
+  boxH,
+  durationFrames,
+  isVertical,
+}: {
+  scene: ArticleScene;
+  palette: Palette;
+  mode: "full" | "split" | "scroll";
+  boxW: number;
+  boxH: number;
+  durationFrames: number;
+  isVertical: boolean;
+}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const aspect = scene.imageAspect ?? 16 / 9;
+  const appear = enterStyle(frame, fps, scene.titleAppearAt ?? 0.12, 0.55, 16);
+  const innerW = Math.max(100, boxW - 28);
+  const innerH = Math.max(100, boxH - 28);
+  const useScroll = mode === "scroll" && innerW / aspect > innerH + 40;
+
   return (
-    <AbsoluteFill style={captionLayerStyle}>
-      {captions.map((caption, index) => (
-        <CaptionPill key={`${caption.start}-${index}`} caption={caption} />
-      ))}
-    </AbsoluteFill>
+    <div
+      style={{
+        ...appear,
+        position: "relative",
+        width: "100%",
+        height: "100%",
+        minHeight: 0,
+        borderRadius: 18,
+        backgroundColor: palette.card,
+        border: `1px solid ${palette.cardBorder}`,
+        boxShadow: "0 18px 48px rgba(15,23,42,0.10)",
+        overflow: "hidden",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      {useScroll ? (
+        <ScrollImage src={scene.imageSrc || ""} boxW={innerW} boxH={innerH} aspect={aspect} durationFrames={durationFrames} />
+      ) : (
+        <Img
+          src={staticFile(scene.imageSrc || "")}
+          style={{
+            maxWidth: "100%",
+            maxHeight: "100%",
+            width: "auto",
+            height: "auto",
+            objectFit: "contain", // 铁律：永不裁切
+            display: "block",
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+const BulletList = ({
+  bullets,
+  appearAts,
+  palette,
+  frame,
+  fps,
+  fontSize,
+  compact = false,
+}: {
+  bullets: string[];
+  appearAts?: number[];
+  palette: Palette;
+  frame: number;
+  fps: number;
+  fontSize: number;
+  compact?: boolean;
+}) => (
+  <div style={{display: "flex", flexDirection: "column", gap: compact ? 12 : 18, width: "100%"}}>
+    {bullets.map((b, i) => {
+      const at = appearAts?.[i] ?? 0.4 + i * 0.5;
+      return (
+        <div
+          key={i}
+          style={{
+            ...enterStyle(frame, fps, at, 0.42, 14),
+            display: "flex",
+            alignItems: "flex-start",
+            gap: 16,
+            padding: compact ? "12px 18px" : "18px 22px",
+            borderRadius: 14,
+            backgroundColor: palette.card,
+            border: `1px solid ${palette.cardBorder}`,
+          }}
+        >
+          <div
+            style={{
+              width: 10,
+              height: 10,
+              borderRadius: "50%",
+              backgroundColor: palette.accent,
+              marginTop: Math.round(fontSize * 0.45),
+              flex: "none",
+            }}
+          />
+          <div style={{fontSize, lineHeight: 1.42, color: palette.ink, fontWeight: 500}}>{b}</div>
+        </div>
+      );
+    })}
+  </div>
+);
+
+export const SceneRenderer = ({
+  scene,
+  durationFrames,
+  themeName,
+  author,
+}: {
+  scene: ArticleScene;
+  durationFrames: number;
+  themeName: ThemeName;
+  author?: string;
+}) => {
+  const frame = useCurrentFrame();
+  const {fps, width, height} = useVideoConfig();
+  const palette = palettes[themeName];
+  const isVertical = height > width;
+  const hl = scene.highlights || [];
+
+  const topSafe = isVertical ? 116 : 94;
+  const bottomSafe = isVertical ? 192 : 168;
+  const side = isVertical ? 52 : 96;
+  const contentW = width - side * 2;
+  const contentH = height - topSafe - bottomSafe;
+
+  const sceneFade = Math.min(1, frame / Math.max(1, frameFromSeconds(0.22, fps)));
+  const base: CSSProperties = {
+    position: "absolute",
+    left: side,
+    right: side,
+    top: topSafe,
+    bottom: bottomSafe,
+    display: "flex",
+    flexDirection: "column",
+    minHeight: 0,
+    opacity: sceneFade,
+    color: palette.ink,
+    fontFamily: fonts.sans,
+  };
+
+  // ---------------- cover ----------------
+  if (scene.kind === "cover") {
+    const titleSize = isVertical ? 72 : 94;
+    return (
+      <div style={{...base, justifyContent: "center"}}>
+        <Eyebrow text={scene.eyebrow || "公众号文章"} palette={palette} appearAt={0.05} frame={frame} fps={fps} />
+        <div style={{display: "flex", flexDirection: "column", gap: 10}}>
+          {(scene.titleLines || [scene.titleLines as unknown as string]).map((line, i) => (
+            <div
+              key={i}
+              style={{
+                ...enterStyle(frame, fps, (scene.titleAppearAt ?? 0.1) + i * 0.16, 0.6, 24),
+                fontSize: titleSize,
+                fontWeight: 700,
+                lineHeight: 1.22,
+                letterSpacing: -1,
+              }}
+            >
+              <RichText parts={toParts(line as string | RichPart[], hl)} color={palette.ink} accent={palette.accent} />
+            </div>
+          ))}
+        </div>
+        <div
+          style={{
+            ...enterStyle(frame, fps, 0.45, 0.5, 16),
+            width: 88,
+            height: 5,
+            borderRadius: 3,
+            backgroundColor: palette.accent,
+            marginTop: 34,
+            marginBottom: 26,
+          }}
+        />
+        {scene.subtitle ? (
+          <div style={{...enterStyle(frame, fps, 0.55, 0.5, 14), fontSize: isVertical ? 34 : 36, color: palette.muted, lineHeight: 1.5, maxWidth: "85%"}}>
+            {scene.subtitle}
+          </div>
+        ) : null}
+        {author ? (
+          <div style={{...enterStyle(frame, fps, 0.8, 0.4, 10), marginTop: 28, fontSize: 24, color: palette.muted, fontFamily: fonts.mono}}>
+            {author}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // ---------------- list ----------------
+  if (scene.kind === "list") {
+    const items = scene.items || [];
+    const fs = isVertical ? 38 : 34;
+    const twoCols = !isVertical && items.length >= 4;
+    return (
+      <div style={base}>
+        <Eyebrow text={scene.eyebrow} palette={palette} appearAt={0.05} frame={frame} fps={fps} />
+        {scene.heading ? (
+          <div style={{...enterStyle(frame, fps, scene.titleAppearAt ?? 0.1, 0.5, 18), fontSize: isVertical ? 52 : 56, fontWeight: 700, lineHeight: 1.3, marginBottom: 26}}>
+            <RichText parts={toParts(scene.heading, hl)} color={palette.ink} accent={palette.accent} />
+          </div>
+        ) : null}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: twoCols ? "grid" : "flex",
+            gridTemplateColumns: twoCols ? "1fr 1fr" : undefined,
+            flexDirection: twoCols ? undefined : "column",
+            gap: isVertical ? 18 : 20,
+          }}
+        >
+          {items.map((raw, i) => {
+            const it = typeof raw === "string" ? {title: raw, desc: ""} : raw;
+            const at = scene.itemAppearAts?.[i] ?? 0.35 + i * 0.5;
+            const lit = progress(frame, frameFromSeconds(at, fps), frameFromSeconds(0.45, fps));
+            return (
+              <div
+                key={i}
+                style={{
+                  opacity: 0.26 + 0.74 * lit,
+                  transform: `translateY(${(1 - lit) * 12}px)`,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 24,
+                  flex: twoCols ? undefined : "1 1 0",
+                  minHeight: 0,
+                  padding: isVertical ? "20px 26px" : "22px 30px",
+                  borderRadius: 18,
+                  backgroundColor: palette.card,
+                  border: `1px solid ${palette.cardBorder}`,
+                  boxShadow: "0 10px 28px rgba(15,23,42,0.05)",
+                }}
+              >
+                <div
+                  style={{
+                    width: isVertical ? 58 : 64,
+                    height: isVertical ? 58 : 64,
+                    borderRadius: 14,
+                    backgroundColor: palette.accentSoft,
+                    color: palette.accent,
+                    fontFamily: fonts.mono,
+                    fontSize: isVertical ? 30 : 32,
+                    fontWeight: 700,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flex: "none",
+                  }}
+                >
+                  {String(i + 1).padStart(2, "0")}
+                </div>
+                <div style={{display: "flex", flexDirection: "column", gap: 6, minWidth: 0}}>
+                  <div style={{fontSize: fs, fontWeight: 700, lineHeight: 1.3}}>
+                    <RichText parts={toParts(it.title, hl)} color={palette.ink} accent={palette.accent} />
+                  </div>
+                  {it.desc ? <div style={{fontSize: fs - 8, color: palette.muted, lineHeight: 1.35}}>{it.desc}</div> : null}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------- stat ----------------
+  if (scene.kind === "stat") {
+    const metrics = scene.metrics || [];
+    return (
+      <div style={{...base, justifyContent: "center", alignItems: "center"}}>
+        <div style={{width: "100%", alignItems: "center", display: "flex", flexDirection: "column"}}>
+          <div style={{alignSelf: "center"}}>
+            <Eyebrow text={scene.eyebrow} palette={palette} appearAt={0.05} frame={frame} fps={fps} centered />
+          </div>
+          <div
+            style={{
+              ...enterStyle(frame, fps, scene.titleAppearAt ?? 0.15, 0.65, 26),
+              display: "flex",
+              alignItems: "baseline",
+              gap: 14,
+            }}
+          >
+            <span style={{fontFamily: fonts.mono, fontSize: isVertical ? 210 : 270, fontWeight: 700, color: palette.accent, lineHeight: 1}}>
+              {scene.number}
+            </span>
+            {scene.unit ? <span style={{fontSize: isVertical ? 52 : 60, fontWeight: 700, color: palette.ink}}>{scene.unit}</span> : null}
+          </div>
+          {scene.title ? (
+            <div style={{...enterStyle(frame, fps, 0.5, 0.5, 16), fontSize: isVertical ? 46 : 52, fontWeight: 700, marginTop: 20, textAlign: "center"}}>
+              <RichText parts={toParts(scene.title, hl)} color={palette.ink} accent={palette.accent} />
+            </div>
+          ) : null}
+        </div>
+        {metrics.length ? (
+          <div style={{display: "flex", gap: 20, width: "100%", marginTop: 54}}>
+            {metrics.map((m, i) => {
+              const obj = typeof m === "string" ? {value: m, label: ""} : m;
+              return (
+                <div
+                  key={i}
+                  style={{
+                    ...enterStyle(frame, fps, scene.itemAppearAts?.[i] ?? 0.7 + i * 0.4, 0.45, 16),
+                    flex: 1,
+                    padding: "24px 28px",
+                    borderRadius: 16,
+                    backgroundColor: palette.card,
+                    border: `1px solid ${palette.cardBorder}`,
+                  }}
+                >
+                  <div style={{fontFamily: fonts.mono, fontSize: isVertical ? 40 : 44, fontWeight: 700, color: palette.ink}}>{obj.value}</div>
+                  {obj.label ? <div style={{fontSize: 24, color: palette.muted, marginTop: 6}}>{obj.label}</div> : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // ---------------- compare ----------------
+  if (scene.kind === "compare") {
+    const choices = scene.choices || [];
+    return (
+      <div style={base}>
+        <Eyebrow text={scene.eyebrow} palette={palette} appearAt={0.05} frame={frame} fps={fps} />
+        {scene.heading ? (
+          <div style={{...enterStyle(frame, fps, scene.titleAppearAt ?? 0.1, 0.5, 18), fontSize: isVertical ? 48 : 54, fontWeight: 700, marginBottom: 24}}>
+            <RichText parts={toParts(scene.heading, hl)} color={palette.ink} accent={palette.accent} />
+          </div>
+        ) : null}
+        <div style={{display: "flex", flexDirection: "column", gap: isVertical ? 18 : 0, flex: 1, minHeight: 0}}>
+          {choices.map((c, i) => {
+            const isAccent = c.tone !== "muted" && i === choices.length - 1;
+            const borderColor = isAccent ? palette.accent : palette.cardBorder;
+            return (
+              <div
+                key={i}
+                style={{
+                  ...enterStyle(frame, fps, scene.itemAppearAts?.[i] ?? 0.35 + i * 0.55, 0.5, 20),
+                  flex: 1,
+                  minHeight: 0,
+                  display: "flex",
+                  flexDirection: "column",
+                  padding: isVertical ? "22px 26px" : "26px 34px",
+                  borderRadius: 18,
+                  backgroundColor: palette.card,
+                  border: `2px solid ${borderColor}`,
+                  boxShadow: "0 10px 30px rgba(15,23,42,0.06)",
+                }}
+              >
+                {c.label ? (
+                  <div style={{fontSize: 22, fontWeight: 700, color: isAccent ? palette.accent : palette.muted, letterSpacing: 1, marginBottom: 10}}>
+                    {c.label}
+                  </div>
+                ) : null}
+                <div style={{fontSize: isVertical ? 40 : 44, fontWeight: 700, marginBottom: 12}}>
+                  <RichText parts={toParts(c.title, hl)} color={palette.ink} accent={palette.accent} />
+                </div>
+                <div style={{display: "flex", flexDirection: "column", gap: 10}}>
+                  {(c.points || []).map((pt, k) => (
+                    <div key={k} style={{fontSize: isVertical ? 30 : 30, color: palette.muted, lineHeight: 1.4, display: "flex", gap: 12}}>
+                      <span style={{color: isAccent ? palette.accent : palette.muted}}>•</span>
+                      <span>{pt}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------- quote ----------------
+  if (scene.kind === "quote") {
+    return (
+      <div style={{...base, justifyContent: "center", alignItems: "center"}}>
+        <div style={{fontFamily: fonts.mono, fontSize: 180, color: palette.accent, lineHeight: 0.7, opacity: 0.35, marginBottom: 24}}>“</div>
+        <div
+          style={{
+            ...enterStyle(frame, fps, scene.titleAppearAt ?? 0.15, 0.6, 24),
+            fontSize: isVertical ? 58 : 68,
+            fontWeight: 700,
+            lineHeight: 1.45,
+            textAlign: "center",
+            maxWidth: "92%",
+          }}
+        >
+          <RichText parts={toParts(scene.quote || "", hl)} color={palette.ink} accent={palette.accent} />
+        </div>
+        {scene.source ? (
+          <div style={{...enterStyle(frame, fps, 0.6, 0.4, 10), marginTop: 36, fontSize: 28, color: palette.muted}}>
+            — {scene.source}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // ---------------- article-image ----------------
+  if (scene.kind === "article-image") {
+    const aspect = scene.imageAspect ?? 16 / 9;
+    const bullets = scene.bullets || [];
+    const cap = scene.caption;
+    const explicit = scene.layoutMode && scene.layoutMode !== "auto" ? scene.layoutMode : null;
+    let mode: "full" | "split" | "scroll";
+    if (explicit === "full" || explicit === "split" || explicit === "scroll") {
+      mode = explicit;
+    } else if (!isVertical) {
+      mode = aspect < 0.78 ? "scroll" : aspect < 1.25 ? "split" : "full";
+    } else {
+      mode = aspect < 0.55 ? "scroll" : "full";
+    }
+
+    const headerBlock = (
+      <div style={{display: "flex", flexDirection: "column", marginBottom: 18, flex: "none"}}>
+        <Eyebrow text={scene.eyebrow} palette={palette} appearAt={0.05} frame={frame} fps={fps} />
+        {scene.title ? (
+          <div style={{...enterStyle(frame, fps, scene.titleAppearAt ?? 0.12, 0.5, 18), fontSize: isVertical ? 46 : 52, fontWeight: 700, lineHeight: 1.3}}>
+            <RichText parts={toParts(scene.title, hl)} color={palette.ink} accent={palette.accent} />
+          </div>
+        ) : null}
+        {cap && mode === "full" ? (
+          <div style={{...enterStyle(frame, fps, scene.captionAppearAt ?? 0.4, 0.4, 12), fontSize: isVertical ? 30 : 30, color: palette.muted, marginTop: 8}}>
+            {cap}
+          </div>
+        ) : null}
+      </div>
+    );
+
+    // 横屏 split / scroll：左图右要点
+    if (!isVertical && (mode === "split" || mode === "scroll")) {
+      const gap = 36;
+      const imgW = Math.round((contentW - gap) * 0.58);
+      const textW = contentW - gap - imgW;
+      return (
+        <div style={base}>
+          <div style={{display: "flex", gap, flex: 1, minHeight: 0}}>
+            <div style={{width: imgW, height: "100%", minHeight: 0}}>
+              <ImageBox
+                scene={scene}
+                palette={palette}
+                mode={mode === "scroll" ? "scroll" : "full"}
+                boxW={imgW}
+                boxH={contentH}
+                durationFrames={durationFrames}
+                isVertical={false}
+              />
+            </div>
+            <div style={{width: textW, display: "flex", flexDirection: "column", minHeight: 0}}>
+              <Eyebrow text={scene.eyebrow} palette={palette} appearAt={0.05} frame={frame} fps={fps} />
+              <div style={{...enterStyle(frame, fps, scene.titleAppearAt ?? 0.12, 0.5, 18), fontSize: 48, fontWeight: 700, lineHeight: 1.3, marginBottom: 16}}>
+                <RichText parts={toParts(scene.title || "", hl)} color={palette.ink} accent={palette.accent} />
+              </div>
+              {cap ? (
+                <div style={{...enterStyle(frame, fps, scene.captionAppearAt ?? 0.4, 0.4, 12), fontSize: 30, color: palette.muted, lineHeight: 1.45, marginBottom: 22}}>
+                  {cap}
+                </div>
+              ) : null}
+              {bullets.length ? (
+                <BulletList bullets={bullets} appearAts={scene.itemAppearAts} palette={palette} frame={frame} fps={fps} fontSize={30} compact />
+              ) : null}
+              {mode === "scroll" ? (
+                <div style={{marginTop: "auto", fontSize: 20, color: palette.muted, fontFamily: fonts.mono, letterSpacing: 0.5}}>
+                  LONG IMAGE · SMOOTH SCAN
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // full（横屏宽图 / 竖屏普通图）：标题在上、大图 contain 居中，如有要点板在下方避免竖屏大片留白
+    const headerH = isVertical ? (cap ? 210 : 170) : (cap ? 160 : 125);
+    const bulletH = isVertical && bullets.length ? Math.min(420, 120 * bullets.length + 24) : 0;
+    const imgH = Math.max(180, contentH - headerH - bulletH - (bulletH ? 24 : 0));
+    return (
+      <div style={base}>
+        {headerBlock}
+        <div style={{width: "100%", height: imgH, flex: "none", minHeight: 0}}>
+          <ImageBox
+            scene={scene}
+            palette={palette}
+            mode={mode === "scroll" ? "scroll" : "full"}
+            boxW={contentW}
+            boxH={imgH}
+            durationFrames={durationFrames}
+            isVertical={isVertical}
+          />
+        </div>
+        {isVertical && bullets.length ? (
+          <div style={{flex: 1, minHeight: 0, marginTop: 22}}>
+            <BulletList bullets={bullets} appearAts={scene.itemAppearAts} palette={palette} frame={frame} fps={fps} fontSize={32} compact />
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // ---------------- outro ----------------
+  return (
+    <div style={{...base, justifyContent: "center", alignItems: "center"}}>
+      <div style={{width: "100%", display: "flex", flexDirection: "column", alignItems: "center"}}>
+        <div style={{alignSelf: "center"}}>
+          <Eyebrow text={scene.eyebrow || "总结"} palette={palette} appearAt={0.05} frame={frame} fps={fps} centered />
+        </div>
+        <div style={{...enterStyle(frame, fps, scene.titleAppearAt ?? 0.12, 0.6, 22), fontSize: isVertical ? 68 : 82, fontWeight: 700, textAlign: "center", lineHeight: 1.28}}>
+          <RichText parts={toParts(scene.title || "", hl)} color={palette.ink} accent={palette.accent} />
+        </div>
+        {scene.subtitle ? (
+          <div style={{...enterStyle(frame, fps, 0.5, 0.5, 14), fontSize: isVertical ? 34 : 38, color: palette.muted, textAlign: "center", lineHeight: 1.5, marginTop: 26, maxWidth: "80%"}}>
+            {scene.subtitle}
+          </div>
+        ) : null}
+        {scene.ctaLabel ? (
+          <div
+            style={{
+              ...enterStyle(frame, fps, 0.75, 0.45, 12),
+              marginTop: 42,
+              padding: "14px 34px",
+              borderRadius: 999,
+              backgroundColor: palette.accent,
+              color: "#ffffff",
+              fontSize: 28,
+              fontWeight: 700,
+            }}
+          >
+            {scene.ctaLabel}
+          </div>
+        ) : null}
+        {author ? <div style={{marginTop: 34, fontSize: 24, color: palette.muted, fontFamily: fonts.mono}}>{author}</div> : null}
+      </div>
+    </div>
   );
 };
 
 export const TopBar = ({
   chapters,
   durationSeconds,
+  author,
+  themeName,
 }: {
   chapters: Chapter[];
   durationSeconds: number;
+  author?: string;
+  themeName: ThemeName;
 }) => {
   const frame = useCurrentFrame();
-  const {fps} = useVideoConfig();
-  const time = frame / fps;
-  const progressWidth = 16 + progress(frame, 0, durationSeconds * fps) * 84;
+  const {fps, width, height} = useVideoConfig();
+  const palette = palettes[themeName];
+  const isVertical = height > width;
+  const t = frame / fps;
+  const activeIdx = chapters.length
+    ? Math.max(0, chapters.reduce((acc, c, i) => (t >= c.start ? i : acc), 0))
+    : 0;
+  const overall = Math.min(1, t / Math.max(0.1, durationSeconds));
 
   return (
-    <div style={topbarStyle}>
-      <div style={{...navFillStyle, width: `${progressWidth}%`}} />
-      <div style={chapterRowStyle}>
-        {chapters.map((chapter, index) => {
-          const reached = time >= chapter.start;
-          return (
-            <span key={chapter.label} style={chapterGroupStyle}>
-              <span
-                style={{
-                  ...chapterLabelStyle,
-                  color: reached ? colors.ink : colors.topbarMuted,
-                  fontWeight: reached ? 600 : 500,
-                }}
-              >
-                {chapter.label}
-              </span>
-              {index < chapters.length - 1 ? <span style={chapterSepStyle}>|</span> : null}
-            </span>
-          );
-        })}
+    <div
+      style={{
+        position: "absolute",
+        top: 0,
+        left: 0,
+        right: 0,
+        height: isVertical ? 92 : 68,
+        backgroundColor: palette.barBg,
+        color: "#ffffff",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        padding: `0 ${isVertical ? 36 : 72}px`,
+        zIndex: 50,
+        fontFamily: fonts.sans,
+      }}
+    >
+      <div style={{display: "flex", alignItems: "center", gap: isVertical ? 12 : 22, overflow: "hidden"}}>
+        {chapters.slice(0, isVertical ? 3 : 6).map((c, i) => (
+          <div
+            key={i}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 9,
+              fontSize: isVertical ? 20 : 22,
+              fontWeight: i === activeIdx ? 700 : 500,
+              color: i === activeIdx ? "#ffffff" : "rgba(255,255,255,0.50)",
+              whiteSpace: "nowrap",
+            }}
+          >
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: "50%",
+                backgroundColor: i === activeIdx ? palette.accent : "rgba(255,255,255,0.30)",
+              }}
+            />
+            {c.label}
+          </div>
+        ))}
+      </div>
+      {author && !isVertical ? (
+        <div style={{fontSize: 20, color: "rgba(255,255,255,0.55)", whiteSpace: "nowrap", marginLeft: 24}}>{author}</div>
+      ) : null}
+      <div style={{position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: "rgba(255,255,255,0.12)"}}>
+        <div style={{height: "100%", width: `${overall * 100}%`, backgroundColor: palette.accent}} />
       </div>
     </div>
   );
 };
 
-// === 样式 ================================================
+export const CaptionLayer = ({captions, themeName}: {captions: Caption[]; themeName: ThemeName}) => {
+  const frame = useCurrentFrame();
+  const {fps, width, height} = useVideoConfig();
+  const palette = palettes[themeName];
+  const isVertical = height > width;
+  const active = captions.find((c) => frame >= frameFromSeconds(c.start, fps) - 2 && frame <= frameFromSeconds(c.end, fps) + 2);
+  if (!active) return null;
 
-const sceneShellStyle: CSSProperties = {
-  padding: `${layout.safeTop}px ${layout.safeX}px ${layout.safeBottom}px`,
-};
-
-const sceneContentStyle: CSSProperties = {
-  width: "100%",
-  height: "100%",
-  display: "flex",
-  flexDirection: "column",
-};
-
-const eyebrowStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 20,
-  marginBottom: 24,
-  color: colors.accent,
-  fontFamily: fonts.mono,
-  fontSize: 22,
-  fontWeight: 600,
-  letterSpacing: 0,
-  textTransform: "uppercase",
-};
-
-const eyebrowRuleStyle: CSSProperties = {
-  width: 52,
-  height: 2,
-  backgroundColor: colors.accent,
-  flex: "none",
-};
-
-// Cover
-const coverTitleStyle: CSSProperties = {
-  maxWidth: 1400,
-  margin: 0,
-  color: colors.ink,
-  fontSize: 112,
-  fontWeight: 800,
-  lineHeight: 1.14,
-  letterSpacing: 0,
-};
-const subtitleStyle: CSSProperties = {
-  marginTop: 46,
-  color: colors.muted,
-  fontSize: 38,
-  fontWeight: 300,
-  letterSpacing: 0,
-};
-
-// List
-const splitLayoutStyle: CSSProperties = {flexDirection: "row", alignItems: "center", gap: 100};
-const sectionTitleRailStyle: CSSProperties = {width: 420, flex: "none"};
-const smallRuleStyle: CSSProperties = {
-  width: 48,
-  height: 2,
-  backgroundColor: colors.accent,
-  display: "block",
-  marginBottom: 30,
-};
-const sectionLabelStyle: CSSProperties = {
-  color: colors.accent,
-  fontFamily: fonts.mono,
-  fontSize: 22,
-  fontWeight: 600,
-  letterSpacing: 0,
-  textTransform: "uppercase",
-  marginBottom: 20,
-};
-const sectionHeadingStyle: CSSProperties = {
-  color: colors.ink,
-  fontSize: 96,
-  fontWeight: 800,
-  lineHeight: 1.08,
-  letterSpacing: 0,
-};
-const rowsStyle: CSSProperties = {flex: 1, display: "flex", flexDirection: "column"};
-const rowStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "baseline",
-  gap: 46,
-  padding: "42px 0",
-  borderTop: `1px solid ${colors.line}`,
-};
-const rowIndexStyle: CSSProperties = {
-  width: 74,
-  flex: "none",
-  color: colors.weak,
-  fontFamily: fonts.mono,
-  fontSize: 40,
-  fontWeight: 500,
-};
-const rowLabelStyle: CSSProperties = {
-  width: 150,
-  flex: "none",
-  color: colors.muted,
-  fontSize: 27,
-  fontWeight: 400,
-  letterSpacing: 0,
-};
-const rowValueStyle: CSSProperties = {
-  color: colors.ink,
-  fontSize: 56,
-  fontWeight: 600,
-  lineHeight: 1.2,
-};
-
-// Stat
-const statLayoutStyle: CSSProperties = {flexDirection: "row", alignItems: "center", gap: 110};
-const bigStatStyle: CSSProperties = {flex: "none"};
-const statNumberWrapStyle: CSSProperties = {display: "flex", alignItems: "flex-start"};
-const statNumberStyle: CSSProperties = {
-  color: colors.ink,
-  fontFamily: fonts.mono,
-  fontSize: 420,
-  fontWeight: 700,
-  lineHeight: 0.82,
-  letterSpacing: 0,
-};
-const statUnitStyle: CSSProperties = {
-  marginTop: 54,
-  color: colors.muted,
-  fontFamily: fonts.mono,
-  fontSize: 72,
-  fontWeight: 500,
-};
-const statRuleStyle: CSSProperties = {
-  display: "block",
-  width: 380,
-  height: 3,
-  marginTop: 6,
-  backgroundColor: colors.accent,
-};
-const statDetailStyle: CSSProperties = {
-  flex: 1,
-  borderLeft: `1px solid ${colors.line}`,
-  padding: "18px 0 18px 88px",
-};
-const detailTitleStyle: CSSProperties = {
-  color: colors.ink,
-  fontSize: 54,
-  fontWeight: 700,
-  lineHeight: 1.28,
-};
-const miniStatsStyle: CSSProperties = {maxWidth: 540, marginTop: 48};
-const miniRowStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "baseline",
-  padding: "24px 0",
-  borderTop: `1px solid ${colors.line}`,
-  color: colors.muted,
-  fontSize: 32,
-};
-
-// Compare
-const compareGridStyle: CSSProperties = {
-  flex: 1,
-  display: "grid",
-  gridTemplateColumns: "1fr 1px 1fr",
-  alignItems: "stretch",
-  marginTop: 60,
-};
-const choiceStyle = (index: number): CSSProperties => ({
-  gridColumn: index === 0 ? 1 : 3,
-  display: "flex",
-  flexDirection: "column",
-  justifyContent: "center",
-  padding: index === 0 ? "12px 90px 12px 0" : "12px 0 12px 90px",
-});
-const choiceCodeStyle: CSSProperties = {
-  color: colors.weak,
-  fontFamily: fonts.mono,
-  fontSize: 40,
-  fontWeight: 600,
-};
-const choiceTitleStyle: CSSProperties = {
-  margin: "16px 0 30px",
-  color: colors.ink,
-  fontSize: 84,
-  fontWeight: 800,
-  letterSpacing: 0,
-};
-const choiceSubtitleStyle: CSSProperties = {
-  color: colors.muted,
-  fontSize: 40,
-  fontWeight: 300,
-  letterSpacing: 0,
-};
-const dividerStyle: CSSProperties = {
-  gridColumn: 2,
-  width: 1,
-  backgroundColor: colors.lineStrong,
-};
-
-// Outro
-const outroRuleStyle: CSSProperties = {
-  width: 70,
-  height: 2,
-  backgroundColor: colors.accent,
-  marginBottom: 38,
-};
-const outroTitleStyle: CSSProperties = {
-  color: colors.ink,
-  fontSize: 172,
-  fontWeight: 800,
-  lineHeight: 1,
-  letterSpacing: 0,
-};
-const outroSubtitleStyle: CSSProperties = {
-  marginTop: 42,
-  color: colors.muted,
-  fontSize: 40,
-  fontWeight: 300,
-  letterSpacing: 0,
-};
-
-// Article-image（核心新增）
-const articleImageLayoutStyle: CSSProperties = {
-  alignItems: "center",
-  justifyContent: "flex-start",
-  textAlign: "center",
-};
-const articleImageHeaderStyle: CSSProperties = {
-  width: "100%",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  marginBottom: 18,
-};
-const articleImageTitleStyle: CSSProperties = {
-  width: "100%",
-  maxWidth: 1500,
-  margin: 0,
-  color: colors.ink,
-  fontSize: 64,
-  fontWeight: 800,
-  lineHeight: 1.2,
-  letterSpacing: 0,
-};
-const articleImageFrameStyle: CSSProperties = {
-  position: "relative",
-  flex: 1,
-  width: "100%",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  minHeight: 0,
-  overflow: "hidden",
-};
-const articleImageImgStyle: CSSProperties = {
-  objectFit: "contain",
-  borderRadius: 12,
-  boxShadow:
-    "0 30px 90px rgba(28,38,54,0.18), 0 4px 16px rgba(28,38,54,0.08)",
-  backgroundColor: colors.white,
-  display: "block",
-};
-const imageSourceBadgeStyle: CSSProperties = {
-  position: "absolute",
-  right: 12,
-  bottom: 12,
-  padding: "6px 14px",
-  borderRadius: 100,
-  backgroundColor: "rgba(28,38,54,0.78)",
-  color: colors.white,
-  fontFamily: fonts.mono,
-  fontSize: 14,
-  fontWeight: 500,
-  letterSpacing: 0.4,
-};
-const articleImageCaptionStyle: CSSProperties = {
-  marginTop: 20,
-  color: colors.muted,
-  fontSize: 26,
-  fontWeight: 400,
-  letterSpacing: 0,
-  maxWidth: 1200,
-};
-
-// Caption
-const captionLayerStyle: CSSProperties = {zIndex: 100, pointerEvents: "none"};
-const captionStyle: CSSProperties = {
-  position: "absolute",
-  left: "50%",
-  bottom: layout.captionBottom,
-  maxWidth: 1300,
-  color: colors.ink,
-  fontSize: 40,
-  fontWeight: 500,
-  lineHeight: 1.25,
-  textAlign: "center",
-  letterSpacing: 0,
-};
-
-// TopBar
-const topbarStyle: CSSProperties = {
-  position: "absolute",
-  top: 0,
-  left: 0,
-  right: 0,
-  height: layout.topbarHeight,
-  zIndex: 120,
-  backgroundColor: colors.topbar,
-  overflow: "hidden",
-};
-const navFillStyle: CSSProperties = {
-  position: "absolute",
-  top: 7,
-  bottom: 7,
-  left: 0,
-  backgroundColor: colors.white,
-  borderRadius: "0 14px 14px 0",
-};
-const chapterRowStyle: CSSProperties = {
-  position: "absolute",
-  inset: 0,
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  padding: "0 34px",
-  fontSize: 22,
-  lineHeight: 1,
-  whiteSpace: "nowrap",
-  zIndex: 1,
-};
-const chapterGroupStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 28,
-};
-const chapterLabelStyle: CSSProperties = {
-  fontWeight: 500,
-  letterSpacing: 0,
-};
-const chapterSepStyle: CSSProperties = {
-  color: colors.topbarSeparator,
+  const since = Math.max(0, frame - (frameFromSeconds(active.start, fps) - 2));
+  const fade = Math.min(1, since / 6);
+  return (
+    <div
+      style={{
+        position: "absolute",
+        left: isVertical ? 44 : 96,
+        right: isVertical ? 44 : 96,
+        bottom: isVertical ? 48 : 36,
+        minHeight: isVertical ? 100 : 86,
+        display: "flex",
+        alignItems: "flex-end",
+        justifyContent: "center",
+        textAlign: "center",
+        pointerEvents: "none",
+        zIndex: 60,
+        opacity: fade,
+        fontFamily: fonts.sans,
+      }}
+    >
+      <div
+        style={{
+          fontSize: isVertical ? 40 : 42,
+          fontWeight: 700,
+          lineHeight: 1.38,
+          color: palette.ink,
+          textShadow: palette.captionShadow,
+          maxWidth: "100%",
+          wordBreak: "break-word",
+        }}
+      >
+        <RichText parts={active.parts} color={palette.ink} accent={palette.accent} />
+      </div>
+    </div>
+  );
 };

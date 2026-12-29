@@ -1,23 +1,22 @@
 {
   "name": "wechat-article-remotion-template",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "studio": "remotion studio src/index.ts",
     "typecheck": "tsc --noEmit",
-    "still": "remotion still src/index.ts ArticleVideo renders/frame-030.png --frame=30 --scale=0.25",
-    "render:preview": "remotion render src/index.ts ArticleVideo renders/preview-low.mp4 --scale=0.5 --crf=28 --concurrency=2 --overwrite",
-    "render": "remotion render src/index.ts ArticleVideo renders/demo.mp4"
+    "still": "remotion still src/index.ts ArticleVideo16x9 renders/cover.png --frame=15 --overwrite",
+    "render:preview": "remotion render src/index.ts ArticleVideo16x9 renders/preview.mp4 --scale=0.5 --crf=28 --concurrency=4 --overwrite",
+    "render": "remotion render src/index.ts ArticleVideo16x9 renders/video.mp4 --crf=20 --concurrency=4 --overwrite"
   },
   "dependencies": {
-    "@remotion/media": "4.0.484",
     "react": "19.1.0",
     "react-dom": "19.1.0",
-    "remotion": "4.0.484"
+    "remotion": "4.0.552"
   },
   "devDependencies": {
-    "@remotion/cli": "4.0.484",
+    "@remotion/cli": "4.0.552",
     "@types/node": "24.0.10",
     "@types/react": "19.1.8",
     "@types/react-dom": "19.1.6",

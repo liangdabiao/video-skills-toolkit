@@ -1,95 +1,52 @@
-import type {ArticleVideoProps} from "./ArticleVideo";
+import type {ArticleVideoProps} from "./types";
 
-// 初始模板刻意留空：只展示背景、顶部进度条、品牌标和字幕样式。
-// 真实制作流程：
-//   1. 跑 scripts/fetch_article.py 下载原文图到 public/assets/article-images/
-//   2. 用运行时 LLM 按 references/beat-checklist.md 拆稿，输出 scenes/captions/chapters
-//   3. 跑 scripts/generate_tts.py 生成 voice.m4a 和 captions_aligned.json
-//   4. 把下面 demoProject 替换为真实数据
+// 脚手架默认示例；真实制作时由 scripts/build_timeline.py 自动覆盖本文件
 export const demoProject: ArticleVideoProps = {
-  title: "__PROJECT_TITLE__",
+  title: "公众号文章视频",
+  author: "示例公众号",
   fps: 30,
-  durationSeconds: __DURATION_SECONDS__,
+  theme: "studio",
+  durationSeconds: 18,
   voiceAudio: "",
+  bgmAudio: "",
+  bgmGain: 0.04,
   chapters: [
     {label: "开篇", start: 0},
-    {label: "背景", start: 6},
-    {label: "正文", start: 14},
-    {label: "总结", start: 22},
+    {label: "要点", start: 5},
+    {label: "收束", start: 13},
   ],
   scenes: [
     {
       kind: "cover",
       start: 0,
       eyebrow: "公众号文章",
-      titleLines: [
-        [{text: "示例文章"}],
-        [{text: "标题", tone: "accent"}],
-      ],
-      subtitle: "把任意一篇公众号原文转成 Studio 风格的视频。",
-    },
-    {
-      kind: "article-image",
-      start: 4,
-      eyebrow: "原文图展示",
-      imageSrc: "assets/article-images/img-01.jpg",
-      imageAspect: 1.5,
-      title: [
-        {text: "完整的"},
-        {text: "公众号图片", tone: "accent"},
-        {text: "展示"},
-      ],
-      caption: "object-fit: contain，永不裁切",
-      source: "图源：示例 / 演示场景",
-      appearAt: 0.1,
-      titleAppearAt: 0.2,
-      captionAppearAt: 0.5,
+      highlights: ["完整保留"],
+      titleLines: ["把公众号文章", [{text: "完整保留", tone: "accent"}, {text: "转成视频"}]],
+      subtitle: "支持 16:9 与 9:16 双画幅、三套主题、长图平滑扫读",
     },
     {
       kind: "list",
-      start: 10,
-      eyebrow: "关键要点",
-      heading: "三大核心",
+      start: 5,
+      eyebrow: "核心能力",
+      heading: "三步出片",
+      highlights: ["原文图", "词级时间戳", "确认"],
       items: [
-        {index: "01", label: "完整图片", value: "保留", tone: "accent", appearAt: 0.3},
-        {index: "02", label: "逐元素", value: "进场", tone: "accent", appearAt: 0.5},
-        {index: "03", label: "字幕", value: "同步", tone: "accent", appearAt: 0.7},
+        "直抓原文：图文顺序与原文图完整保留，不裁切",
+        "精确配音：edge-tts 词级时间戳自动生成字幕时间轴",
+        "先审后渲：核对拼图与样张后，再出正式成片",
       ],
     },
     {
       kind: "outro",
-      start: 18,
-      eyebrow: "谢谢观看",
-      title: "下期见",
-      subtitle: "扫码关注公众号，看更多内容。",
+      start: 13,
+      eyebrow: "完成",
+      title: "给好内容一个新载体",
+      subtitle: "编辑 narration.json 并运行 pipeline 即可替换成任意公众号文章",
     },
   ],
   captions: [
-    {
-      start: 0.5,
-      end: 3.5,
-      parts: [
-        {text: "这是一条示例字幕，"},
-        {text: "关键词", tone: "accent"},
-        {text: " 用蓝色强调"},
-      ],
-    },
-    {
-      start: 4.5,
-      end: 9.0,
-      parts: [
-        {text: "完整的公众号图片，"},
-        {text: "object-fit", tone: "accent"},
-        {text: " contain，永不裁切"},
-      ],
-    },
-    {
-      start: 10.5,
-      end: 17.0,
-      parts: [
-        {text: "三个核心要点，逐个进场"},
-      ],
-    },
+    {start: 0.2, end: 4.8, parts: [{text: "把公众号文章转成视频，"}, {text: "完整保留", tone: "accent"}, {text: "每一张原文图。"}]},
+    {start: 5.2, end: 12.8, parts: [{text: "直抓原文、"}, {text: "词级时间戳", tone: "accent"}, {text: "对齐字幕，先"}, {text: "确认", tone: "accent"}, {text: "再渲染。"}]},
+    {start: 13.2, end: 17.5, parts: [{text: "给好内容一个新载体。"}]},
   ],
-  sfxCues: [],
 };

@@ -1,82 +1,43 @@
-# 视觉规范（WeChat Article Remotion）
+# 视觉规范与自检清单
 
-继承自 [talking-head-remotion 视觉规范](../../talking-head-remotion/references/visual-guide.md)。本页只列出本文档特有的补充。
+## 三套主题
 
-## 核心差异
+| 主题 | 画布 | 主文字 | 强调色 | 卡片 |
+|---|---|---|---|---|
+| `studio`（默认） | `#f7f8f3` | `#151922` | `#2f6fff` | 白底半透明 |
+| `dark` | `#0c1222` | `#f1f5f9` | `#5ea1ff` | 深蓝半透明 |
+| `guofeng` | `#f3ede1` | `#2a251e` | `#b03a2e` | 宣纸米白 |
 
-| 维度 | talking-head-remotion | wechat-article-remotion |
+字体：Noto Sans SC（400 / 700）用于正文与标题；Space Grotesk（400 / 700）用于数字、编号与英文标签。字体通过 `FontFace` + `delayRender` 在渲染前加载完成，避免前几帧回退字体。
+
+## 双画幅安全区
+
+| 项 | 16:9（1920×1080） | 9:16（1080×1920） |
 |---|---|---|
-| 主舞台 | 文字 + 右下 PIP | **文字 + 大图（公众号原文图）** |
-| 字幕安全区 | 避开右下 PIP | 不需要避；caption bottom 88px |
-| 主画面非文字主体 | 图示/录屏/数据 | **公众号原文图本身**（article-image 场景） |
+| 顶栏 | 68px | 92px |
+| 内容区上边界 | 94px | 116px |
+| 内容区下边界 | 912px（距底 168px） | 1728px（距底 192px） |
+| 内容区左右 | 96px | 52px |
+| 字幕区 | 底部 36px，字号 42px | 底部 48px，字号 40px |
 
-## 铁律：object-fit: contain
+字幕无底色，使用主题适配的柔和 text-shadow 保证对比度。
 
-**任何 article image 永远完整显示**，绝不裁切。理由：
+## 动效
 
-- 公众号图片带文字（截图、表格、流程图）
-- 裁切后文字不可读
-- 文章本质是图文信息载体，丢图 = 丢原文
+- 场景切换：不重叠 Sequence，场景内 0.22s 整体淡入；背景常驻，无文字重影。
+- 元素进场：标题 0.12s、胶囊 0.05s、要点按 `itemAppearAts` 逐条 0.45s 淡入 + 22px 上移。
+- 背景：微弱网格 + 缓慢漂移光晕；不出戏。
+- 长图扫读：按场景时长线性平滑从顶部滚到底部，首尾各留 0.9s 停留。
 
-实现见 `src/sceneTypes.tsx` 的 `articleImageImgStyle`：
+## 音频
 
-```ts
-const articleImageImgStyle: CSSProperties = {
-  objectFit: "contain",  // 铁律
-  borderRadius: 12,
-  boxShadow: "0 30px 90px rgba(28,38,54,0.18), 0 4px 16px rgba(28,38,54,0.08)",
-  backgroundColor: colors.white,
-};
-```
+- 人声：`public/assets/audio/voice.wav`，48kHz 单声道，段间 0.28s 静音（章节处可自定义 `pauseAfter`），采样级拼接无累计漂移。
+- BGM：`public/assets/audio/bgm.wav`，64s 无缝循环柔和垫乐，首尾淡入 1.4s / 淡出 2.4s，默认增益 `0.04`。
 
-## 图片布局规则
+## 交付前自检
 
-`imageAspect = width / height`，由 PIL 预读。组件按下面规则决定 max-width 还是 max-height 优先：
-
-| 宽高比 | 场景 | 布局策略 |
-|---|---|---|
-| `imageAspect >= 1.78`（宽图） | 横屏截图、宽流程图 | `maxWidth: 88%, maxHeight: 70vh` |
-| `imageAspect < 1.78`（长图/方图） | 长截图、表格、方图 | `maxHeight: 78vh, maxWidth: 88%` |
-
-**为什么按宽高比切换策略**：保证图片始终在主舞台内且不裁切。横屏看宽图，竖屏/方屏看高图。
-
-## 动效词汇（沿用 talking-head-remotion 四类）
-
-| 类型 | article-image 场景里怎么用 |
-|---|---|
-| **进场** | 图片 scale 0.96→1 + opacity + 16px 上移（0.6s）；eyebrow / 标题 / caption 各错开 0.18s 进场 |
-| **持续** | PremiumGridBackground 的 wash / 格子呼吸；图源标签 6s 呼吸一次（`Math.sin((frame/fps) * π/3) * 0.4 + 0.6`） |
-| **强调** | 关键信息点用 1.0x→1.04x→1.0x spring，0.25s；口播再次提到时触发 |
-| **示意** | 多图场景（article-image-stack，未来版本）按口播顺序展开 |
-
-## 抽帧检查清单
-
-至少抽 cover / 第一个 article-image / list / outro 四帧：
-
-- [ ] 背景接近 `#f7f8f3`，全画幅，上下格子镜像一致
-- [ ] 没有白色圆角容器包住画面
-- [ ] 顶栏、字幕、品牌标在固定位置
-- [ ] **article image `object-fit: contain`，完整显示，未被裁切**（最关键）
-- [ ] **图源标签在图片右下角，呼吸动效正常**
-- [ ] 主画面只有关键词或短语（≤ 5 个文字元素）
-- [ ] 关键词不先于字幕（口播说"图片"时图已进场）
-
-## 音画对词审计
-
-每个概念元素（eyebrow、标题、caption、图源）做 cue 验证：
-
-1. 列出 `画面文字 -> 对应口播短语 -> 预计源时间`
-2. 每个关键词至少渲染「出现前 0.5~1 秒」和「出现后 0.5 秒」两帧
-3. 前一帧不能露出该词，后一帧只能露出已经说到的词
-
-## 共享素材库
-
-字体和 SFX 来自 [talking-head-remotion 公共素材库](../../talking-head-remotion/assets/library/)：
-
-| 子目录 | 用途 | 命名约定 |
-|---|---|---|
-| `fonts/` | Noto Sans SC（中）、Space Grotesk（英/数） | 全部播种 |
-| `sfx/` | 短 pop / sweep / impact / beep | 按需 |
-| `animations/` | 仿真 UI、流程图等通用组件 | 按需 import |
-
-新动效组件（如 article-image-stack 多图展开）按 talking-head-remotion 沉淀规则回流到 `talking-head-remotion/assets/library/animations/`。
+1. `npm run typecheck` 通过。
+2. 用 `ViewImage` 检查至少 2 张关键帧静态图（封面 + 一张 `article-image` 场景）：顶栏/正文/字幕互不重叠，图片完整不裁切，中文文字无回退字体。
+3. `npm run render:preview` 后抽 4 个时间点帧拼图检查：封面、图片场景、最长字幕、尾页；字幕文本与当前画面一致，关键词不高亮提前。
+4. `ffprobe` 确认画幅、fps、时长与 `work/timeline-summary.json` 一致。
+5. `ffmpeg -i <成片> -af volumedetect -vn -f null -`：mean_volume 约 -23 ~ -19 dB，max_volume 在 -6 ~ -2 dB 之间且不削波；BGM 仅极轻衬底，句间不跳动。

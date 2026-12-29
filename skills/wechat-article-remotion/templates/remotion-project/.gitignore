@@ -35,3 +35,6 @@ renders/*.mp4
 renders/*.png
 renders/preview-low.mp4
 renders/frame-*.png
+
+# 项目素材需保留
+!public/assets/**
